@@ -1,0 +1,98 @@
+name: Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "رقم الإصدار (أرقام فقط مثل 1.0.0)"
+        default: "1.0.0"
+        required: true
+  push:
+    tags: ["[0-9]*"]
+
+env:
+  SHORT_BRAND: develop   # اسم النسخة
+  VERSION: ${{ github.event.inputs.version || github.ref_name }}
+
+jobs:
+  build:
+    name: JAR + Portable
+    runs-on: ubuntu-latest
+    env:
+      PORTABLE_ENABLED: "true"
+      INSTALLER_ENABLED: "true"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - run: unzip -q -o archive-master.zip
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v5
+      - run: bash ./gradlew assemble -Pversion="$VERSION" --stacktrace
+      - uses: actions/upload-artifact@v6
+        with:
+          name: jars
+          path: |
+            bootstrap/build/update/**/bootstrap.jar
+            launcher/build/update/**/launcher.jar
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v6
+        with:
+          name: windows-portable
+          path: packages/portable/build/update/**/portable.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v6
+        with:
+          name: installer-sources
+          path: packages/installer/build/innosetup/${{ env.SHORT_BRAND }}/
+          retention-days: 1
+          if-no-files-found: error
+
+  windows-installer:
+    name: Windows installer
+    needs: build
+    runs-on: windows-2022
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: installer-sources
+          path: installer
+      - run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\main.iss'
+        shell: pwsh
+      - uses: actions/upload-artifact@v6
+        with:
+          name: windows-installer
+          path: installer/Output/*.exe
+          if-no-files-found: error
+
+  macos:
+    name: macOS DMG
+    runs-on: macos-latest
+    env:
+      DMG_ENABLED: "true"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - run: unzip -q -o archive-master.zip
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v5
+      - run: bash ./gradlew :packages:dmg:assemble -Pversion="$VERSION" --stacktrace
+      - run: brew install create-dmg
+      - name: Create DMG
+        working-directory: packages/dmg/build/dmg/${{ env.SHORT_BRAND }}
+        run: |
+          chmod +x *.app/Contents/MacOS/TL
+          find *.app/Contents -type f \( -path '*/bin/*' -o -name jspawnhelper -o -name '*.sh' \) -exec chmod +x {} +
+          bash create.sh
+      - uses: actions/upload-artifact@v6
+        with:
+          name: macos-dmg
+          path: packages/dmg/build/dmg/**/*.dmg
+          if-no-files-found: error
